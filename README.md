@@ -73,7 +73,7 @@ address ─► fetch (Blockscout → Routescan / mempool.space; ≤5 min reuse, 
 - `backend/scanner.py`: live block scanner (block/internal fetchers, stage-1 rules, Sapling worker pool and rate limit, simulated injection, offline replay, `record()`).
 - `backend/sapling_client.py`: the one Sapling call: `{"inputs":{policy,evidence,claim}}`, response parsing, retry with backoff on timeouts, 429, 5xx and cold starts, and clear errors for 4xx or HF's HTTP 200 `{"error": …}` replies.
 - `backend/audit.py`: `CS_AUDIT=1` logs every outbound call (host, status, latency, network or cache; for Sapling the body hash, `timing_ms` and label) to `data/audit.log`.
-- `backend/app.py`: FastAPI routes (`/api/analyze`, `/api/synthetic/{case}`, `/api/batch`, `/api/watchlist*`, `/api/scanner*`, `/api/sapling/*`) and the background poller.
+- `backend/app.py`: FastAPI routes (`/api/analyze`, `/api/synthetic/{case}`, `/api/batch`, `/api/watchlist*` (local runs only; the hosted site keeps its watchlist in the browser), `/api/scanner*`, `/api/sapling/*`) and the background poller.
 - `backend/synth.py`: **synthetic** EVM-style transaction generator.
 - `static/`: single-page UI (plain JS and [Cytoscape.js](https://js.cytoscape.org/), MIT, vendored for offline use). Fonts are Source Serif 4, IBM Plex Sans and IBM Plex Mono (all SIL OFL 1.1, bundled in `static/vendor/fonts/` with the licence). The visual language (a light "case file") is documented in [`docs/DESIGN_LANGUAGE.md`](docs/DESIGN_LANGUAGE.md), derived from a REA + computed-style study of six reference products (tokens only, no copied code or assets). Icons are hand-written SVG. All code is original. Animations respect `prefers-reduced-motion`.
 

@@ -123,6 +123,11 @@ def batch(request: Request, refresh: bool = False):
     return dict(r, reused=False)
 
 # ---------------- watchlist ----------------
+WL_MAX = 20  # same cap as the browser watchlist
+def local_only():
+    """The public site keeps its watchlist in the browser; this shared server-side one has no login, so it is for local runs."""
+    if SERVERLESS: raise HTTPException(404, "The server watchlist is only available when you run ChainSentinel yourself.")
+WL = [Depends(local_only)]; WL_CHECKS = WL + [Depends(rate_limited)]
 DEMO_WL = os.path.join(E.DATA, "watchlist.demo.json")  # committed: two public demo addresses only. watchlist.json (yours) is gitignored.
 def wl_load():
     if os.path.exists(WL_PATH): return json.load(open(WL_PATH))
@@ -142,25 +147,26 @@ def check_item(it, wl, refresh=True):
                                         text=f"{new_tx} new tx. Verdict {it['last_verdict']} → {r['verdict']}." + (f" New: {det}" if det else ""), simulated=bool(it.get("injected"))))
     it.update(last_verdict=r["verdict"], rules=rules, n_tx=r["n_tx"], last_check=now, p=r["sapling_full"]["probabilities"], label=r["label"]["name"])
     return r
-@app.get("/api/watchlist")
+@app.get("/api/watchlist", dependencies=WL)
 def wl_get(): return wl_load()
-@app.post("/api/watchlist")
+@app.post("/api/watchlist", dependencies=WL_CHECKS)
 def wl_add(w: WatchIn):
     chain = detect_chain(w.address); wl = wl_load(); a = w.address.strip()
     if any(i["address"].lower() == a.lower() for i in wl["items"]): return wl
+    if len(wl["items"]) >= WL_MAX: raise HTTPException(400, f"The watchlist holds up to {WL_MAX} addresses.")
     it = dict(chain=chain, address=a, added=int(time.time()), last_verdict=None); wl["items"].append(it)
     check_item(it, wl, refresh=False); wl_save(wl); return wl
-@app.delete("/api/watchlist/{address}")
+@app.delete("/api/watchlist/{address}", dependencies=WL)
 def wl_del(address: str):
     wl = wl_load(); wl["items"] = [i for i in wl["items"] if i["address"].lower() != address.lower()]; wl_save(wl); return wl
-@app.post("/api/watchlist/check")
+@app.post("/api/watchlist/check", dependencies=WL_CHECKS)
 def wl_check():
     wl = wl_load()
     for it in wl["items"]:
         try: check_item(it, wl, refresh=not E.OFFLINE)
         except Exception as e: it["error"] = str(e)
     wl_save(wl); return wl
-@app.post("/api/watchlist/simulate/{address}")
+@app.post("/api/watchlist/simulate/{address}", dependencies=WL_CHECKS)
 def wl_sim(address: str):
     """DEMO MODE: inject a clearly-labelled SYNTHETIC 100 ETH Tornado Cash deposit into a watched wallet, then re-check."""
     wl = wl_load(); it = next((i for i in wl["items"] if i["address"].lower() == address.lower()), None)
@@ -175,7 +181,7 @@ def sim_txs(address):
             dict(hash=f"SIMULATED-{ts}-b", frm=a, to="0xtornado100eth0000000000000000000000000", value=100.0, asset="ETH", ts=ts - 300, kind="native", hop=1),
             dict(hash=f"SIMULATED-{ts}-c", frm=a, to="0xtornado100eth0000000000000000000000000", value=100.0, asset="ETH", ts=ts - 200, kind="native", hop=1),
             dict(hash=f"SIMULATED-{ts}-d", frm=a, to="0xtornado100eth0000000000000000000000000", value=100.0, asset="ETH", ts=ts - 100, kind="native", hop=1)]
-@app.post("/api/watchlist/reset/{address}")
+@app.post("/api/watchlist/reset/{address}", dependencies=WL_CHECKS)
 def wl_reset(address: str):
     wl = wl_load()
     for it in wl["items"]:
