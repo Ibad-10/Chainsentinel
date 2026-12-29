@@ -73,16 +73,17 @@ DOWN = {}  # host -> time until which we skip it (simple circuit breaker, so a d
 def http_json(url, params=None, tries=3):
     host = url.split("/")[2]
     if DOWN.get(host, 0) > time.time(): raise RuntimeError(f"{host} is down (skipping for now)")
-    last = None
+    last = None; refused = False
     for i in range(tries):
         try:
             r = requests.get(url, params=params, timeout=40)
             if r.status_code == 200: return r.json()
             last = f"HTTP {r.status_code}"
+            if 400 <= r.status_code < 500 and r.status_code not in (408, 429): refused = True; break  # our input was refused; the host is fine
             if r.status_code in (502, 503, 504) and i == 1: break
         except Exception as e: last = type(e).__name__
         time.sleep(1.5 * (i + 1))
-    DOWN[host] = time.time() + 60
+    if not refused: DOWN[host] = time.time() + 60
     raise RuntimeError(f"fetch failed {host}: {last}")
 
 # ---------------- labels ----------------
@@ -108,10 +109,15 @@ def blockscout_label(a):
     try:
         d = http_json(f"{BS}/api/v2/addresses/{a}")
         tags = (d.get("metadata") or {}).get("tags") or []
-        names = [t["name"] for t in tags if t.get("tagType") == "name"] + ([d["name"]] if d.get("name") else [])
+        names = [t["name"] for t in tags if t.get("tagType") == "name"]
         gen = [t["name"] for t in tags if t.get("tagType") == "generic"]
         info = " ".join(" ".join(t.get("meta", {}).get("info", []) or []) for t in tags)
-        if not names and not gen:
+        if not names and not gen and d.get("name"):
+            # The deployer picks a contract's name. It may raise suspicion (mixer, bridge, dex), but never earn trust
+            # ("exchange" switches R3 and R4 off) or accuse whoever dealt with it (ofac, exploit).
+            c = categorise(d["name"] + " " + info)
+            v = {"name": d["name"] + " (contract name)", "cat": c if c in ("mixer", "bridge", "dex") else "unknown", "src": "blockscout contract name", "contract": d.get("is_contract")}
+        elif not names and not gen:
             v = {"name": None, "cat": "unknown", "src": "blockscout", "contract": d.get("is_contract")}
         else:
             nm = (names[0] if names else gen[0]) + (" [" + ",".join(gen) + "]" if gen else "")
@@ -127,6 +133,9 @@ def label(a, chain="eth", extra=None, remote=False):
     return l or {"name": None, "cat": "unknown", "src": None}
 
 # ---------------- fetchers -> normalised txs ----------------
+def is_native(t):
+    """Real coin, not a token: a token's symbol is chosen by its author, so a fake token can call itself "ETH"."""
+    return t.get("kind") != "token" and t["asset"] in ("ETH", "BTC")
 def _bs(action, a, offset, sort="asc", via=None):
     """Etherscan-style account list from Blockscout; Routescan (same API shape, no key) if Blockscout fails."""
     q = dict(module="account", action=action, address=a, sort=sort, page=1, offset=offset)
@@ -163,7 +172,7 @@ def fetch_eth(addr, refresh=False, max_tx=1000, hop2=4):
         # hop-2: follow the biggest native outflow recipients (bounded)
         outv = collections.defaultdict(float); first = {}
         for t in out:
-            if t["frm"] == a and t["asset"] == "ETH" and t["to"]:
+            if t["frm"] == a and is_native(t) and t["to"]:
                 outv[t["to"]] += t["value"]; first[t["to"]] = min(first.get(t["to"], 1e12), t["ts"])
         cands = [c for c, v in sorted(outv.items(), key=lambda kv: -kv[1]) if v > 1 and local_label(c) is None][:hop2]
         def h2(c):
@@ -226,8 +235,8 @@ def build_graph(wallet, txs, chain, extra=None, cap=60):
     agg = {}
     for t in txs:
         if not t["frm"] or not t["to"]: continue
-        native = t["asset"] in ("ETH", "BTC")
-        k = f'{t["frm"]}->{t["to"]}:{"native" if native else t["asset"]}'
+        native = is_native(t)
+        k = f'{t["frm"]}->{t["to"]}:{"native" if native else "token:" + t["asset"]}'
         e = agg.setdefault(k, dict(id=k, source=t["frm"], target=t["to"], asset=t["asset"] if not native else unit, native=native, value=0.0, count=0, first=t["ts"], last=t["ts"], hashes=[], hop=t.get("hop", 1)))
         e["value"] += t["value"]; e["count"] += 1; e["first"] = min(e["first"], t["ts"]); e["last"] = max(e["last"], t["ts"])
         if len(e["hashes"]) < 5: e["hashes"].append(t["hash"])
@@ -287,6 +296,7 @@ def run_rules(G, chain, extra=None):
         if "tornado" in (label(other, chain, extra)["name"] or "").lower() and e["last"] < TC_DATE: return False
         if e["target"] == w and e["value"] < 0.1 and e["native"]: return False  # unsolicited inbound dust
         if e["target"] == w and not e["native"]: return False
+        if not e["native"] and e["value"] <= 0: return False  # anyone can log a zero-value token transfer "from" this wallet
         return True
     ofac_e = [e for e in E if ofac_edge(e)]
     ofac_nodes = list({(e["target"] if e["source"] == w else e["source"]) for e in ofac_e})
