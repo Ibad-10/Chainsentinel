@@ -148,6 +148,38 @@ def _bs(action, a, offset, sort="asc", via=None):
                 return r if isinstance(r, list) else []
         except Exception: continue
     raise RuntimeError("no Ethereum source answered (Blockscout and Routescan both failed)")
+def peel_step(outs, seen):
+    """One peel: exactly two payments out, a small one and a large remainder to a new address. Returns (small, large) or None."""
+    o = sorted((e for e in outs if e["value"] > 0), key=lambda e: e["value"])  # a contract call moves no money
+    return (o[0], o[1]) if len(o) == 2 and o[0]["value"] <= 0.25 * o[1]["value"] and o[1]["target"] not in seen else None
+def trace_peel(a, txs, refresh=False, hops=4):
+    """fetch_eth stops one hop past the wallet, too short to show a peel chain. If the hops so far have that shape, follow
+    the remainder further (one call per hop, so capped). Only the two payments of each peel are returned, as hop 3: what else those
+    wallets did is not this wallet's doing. Own cache key; if a fetch fails the last good trace is used, or none."""
+    outs = collections.defaultdict(dict); got = {}
+    def add(t):
+        if is_native(t) and t["to"]:
+            e = outs[t["frm"]].setdefault(t["to"], dict(target=t["to"], value=0.0)); e["value"] += t["value"]
+            got[t["to"]] = min(got.get(t["to"], 1e12), t["ts"])
+    for t in txs: add(t)
+    cur, seen = a, {a}
+    while s := peel_step(outs[cur].values(), seen): cur = s[1]["target"]; seen.add(cur)
+    if cur == a or outs[cur] or local_label(cur): return []
+    def go():
+        c, new = cur, []
+        for h in range(hops):
+            rows = []
+            for t in _bs("txlist", c, 150):
+                if t.get("isError") != "0" or t["from"] != c or int(t["timeStamp"]) < got[c]: continue
+                rows.append(dict(hash=t["hash"], frm=c, to=t["to"], value=int(t["value"]) / 1e18, asset="ETH", ts=int(t["timeStamp"]), kind="native", hop=3)); add(rows[-1])
+            s = peel_step(outs[c].values(), seen)
+            if not s: break
+            new += [t for t in rows if t["value"] > 0]
+            if local_label(s[1]["target"]): break
+            c = s[1]["target"]; seen.add(c)
+        return new
+    try: return cached(("eth-peel", a, cur, hops), go, refresh)
+    except Exception: return []
 def fetch_eth(addr, refresh=False, max_tx=1000, hop2=4):
     a = addr.lower()
     via = set()
@@ -178,7 +210,7 @@ def fetch_eth(addr, refresh=False, max_tx=1000, hop2=4):
         def h2(c):
             res = []
             for t in _bs("txlist", c, 150, "asc", via):
-                if t.get("isError") != "0" or t["from"] != c or int(t["timeStamp"]) < first[c]: continue
+                if t.get("isError") != "0" or t["from"] != c or t["to"] == a or int(t["timeStamp"]) < first[c]: continue  # payments back to the wallet are already in its own list
                 res.append(dict(hash=t["hash"], frm=c, to=t["to"], value=int(t["value"]) / 1e18, asset="ETH", ts=int(t["timeStamp"]), kind="native", hop=2))
             return res
         with ThreadPoolExecutor(4) as ex:
@@ -187,7 +219,7 @@ def fetch_eth(addr, refresh=False, max_tx=1000, hop2=4):
     v = cached(("eth", a, max_tx, hop2, "v3"), go, refresh)
     items = getattr(_PV, "items", None)
     if via and items and items[-1]["kind"] == "eth": items[-1]["via"] = sorted(via)
-    return v
+    return v + trace_peel(a, v, refresh)
 def fetch_btc(addr, refresh=False, peel_hops=6):
     def go():
         txs = http_json(f"{MP}/address/{addr}/txs/chain")
@@ -206,7 +238,7 @@ def fetch_btc(addr, refresh=False, peel_hops=6):
                         res.append(dict(hash=t["txid"], frm=focus, to=o["scriptpubkey_address"], value=o["value"] / 1e8, asset="BTC", ts=ts, kind="btc", hop=hop, block=t["status"].get("block_height") or 0))
             else:
                 mine = sum(o["value"] for o in outs if o.get("scriptpubkey_address") == focus) / 1e8
-                src = in_addrs[0] if in_addrs else "coinbase"
+                src = next((i for i in in_addrs if i in OFAC_XBT), in_addrs[0]) if in_addrs else "coinbase"  # one edge per payment: a sanctioned sender must not be the one left out
                 if mine: res.append(dict(hash=t["txid"], frm=src, to=focus, value=mine, asset="BTC", ts=ts, kind="btc", hop=hop, block=t["status"].get("block_height") or 0))
             return res
         for t in txs: out += edges_of(t, addr, 1)
@@ -255,7 +287,7 @@ def build_graph(wallet, txs, chain, extra=None, cap=60):
         keep.add(n)
     # remote labels for kept unknowns (bounded)
     if chain == "eth" and not extra:
-        unk = [n for n in sorted(keep) if not local_label(n)][:40]
+        unk = [n for n in [w] + sorted(keep) if not local_label(n)][:40]
         with ThreadPoolExecutor(8) as ex: list(ex.map(blockscout_label, unk))
         save_labels()
     nodes = {}
@@ -282,7 +314,7 @@ def run_rules(G, chain, extra=None):
     w = G["wallet"]; unit = G["unit"]; E = list(G["all_edges"].values())
     cat = lambda n: label(n, chain, extra)["cat"]
     self_cat = cat(w)
-    nat = [e for e in E if e["native"]]
+    nat = [e for e in E if e["native"] and e["hop"] <= 2]  # hop 3 is the peel trace, for R5 only
     ins = [e for e in nat if e["target"] == w]; outs = [e for e in nat if e["source"] == w]
     tin = sum(e["value"] for e in ins); tout = sum(e["value"] for e in outs)
     rules = []; lookalikes = []
@@ -334,11 +366,21 @@ def run_rules(G, chain, extra=None):
             lookalikes.append(f"{v0 / tout:.0%} of outflow goes to one destination ({(label(r0, chain, extra)['name'] or r0[:10] + '…')}) in {cnt[r0]} repeated sweeps: consistent with deposit forwarding, not layering.")
     # R3 rapid pass-through: big inflow, most of it out within 24h
     if not is_exchange and not sweep and tin >= 10:
-        rawin = sorted([(e["first"], e["value"], e["id"]) for e in ins]); fast_ids = []; fast = 0
-        for e in outs:
-            if any(0 <= e["first"] - t0 <= 86400 for t0, _, _ in rawin): fast += e["value"]; fast_ids.append(e["id"])
+        # match each payment out to coins that arrived in the 24 hours before it; no coin is counted twice
+        mv = sorted((t for t in G.get("raw", []) if is_native(t) and t["frm"] and t["to"] and t["frm"] != t["to"]), key=lambda t: (t["ts"], t["frm"] == w))
+        held = collections.deque(); fast_ids = []; in_ids = []; fast = 0
+        for t in mv:
+            eid = f'{t["frm"]}->{t["to"]}:native'
+            if t["to"] == w: held.append([t["ts"], t["value"], eid]); continue
+            if t["frm"] != w: continue
+            left = t["value"]
+            while held and t["ts"] - held[0][0] > 86400: held.popleft()
+            while held and left > 0:
+                use = min(left, held[0][1]); left -= use; held[0][1] -= use
+                if use > 0: fast += use; fast_ids.append(eid); in_ids.append(held[0][2])
+                if held[0][1] <= 0: held.popleft()
         if fast >= 0.8 * tin:
-            add("R3", f"{fast:,.2f} {unit} ({fast / tin:.0%} of {tin:,.2f} {unit} received) left within 24 hours of arriving.", fast_ids + [i for _, _, i in rawin][:5])
+            add("R3", f"{fast:,.2f} {unit} ({fast / tin:.0%} of {tin:,.2f} {unit} received) left within 24 hours of arriving.", fast_ids + list(dict.fromkeys(in_ids))[:5])
     # R4 fan-out (native value only, unknown recipients, not exchange)
     fo = [e for e in outs if e["value"] > 0.05 and cat(e["target"]) == "unknown"]
     if fo and tin:
@@ -356,13 +398,15 @@ def run_rules(G, chain, extra=None):
         add("R4", f"Outflow split into {len(fo)} transfers to unlabelled addresses over {spread:,.1f} h; most common amount {common[0]} {unit} ×{common[1]}." +
             (f" {len(gids)} of those wallets then forward to the same collector {gather[0][:10]}… (scatter-gather)." if gather else ""), [e["id"] for e in fo] + gids, gather)
     # R5 peel chain
-    out_by = collections.defaultdict(list)
+    out_by, peel_by = collections.defaultdict(list), collections.defaultdict(list)
     for e in nat: out_by[e["source"]].append(e)
+    for e in E:
+        if e["native"]: peel_by[e["source"]].append(e)
     path = []; cur = w; seen = {w}
     for _ in range(30):
-        o = sorted(out_by.get(cur, []), key=lambda e: e["value"])
-        if len(o) != 2 or o[0]["value"] > 0.25 * o[1]["value"] or o[1]["target"] in seen: break
-        path += [o[0]["id"], o[1]["id"]]; cur = o[1]["target"]; seen.add(cur)
+        s = peel_step(peel_by.get(cur, []), seen)
+        if not s: break
+        path += [s[0]["id"], s[1]["id"]]; cur = s[1]["target"]; seen.add(cur)
     if len(path) >= 6:
         add("R5", f"{len(path) // 2} consecutive hops each peel a small payment off and pass the large remainder to a fresh address.", path, list(seen))
     # R6 chain-hop

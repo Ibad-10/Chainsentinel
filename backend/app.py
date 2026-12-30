@@ -65,7 +65,9 @@ def analyze(address: str, refresh: bool = False, simulate: bool = False, _=Depen
 def synthetic(case: str, _=Depends(rate_limited)):
     if case not in SY.CASES: raise HTTPException(404)
     audit.CTX.feature = "synthetic"
-    with LOCK: return E.analyze("eth", None, synthetic_case=case)
+    try:
+        with LOCK: return E.analyze("eth", None, synthetic_case=case)
+    except Exception as e: raise HTTPException(502, f"analysis failed: {e}")
 class VerifyReq(BaseModel):
     policy: str
     evidence: str
@@ -119,7 +121,9 @@ def batch(request: Request, refresh: bool = False):
                for f, it in zip(futs, items)]
     else: out = [real(c) for c in S.REAL] + [syn(i) for i in SY.CASES.items()]
     r = dict(items=out, cutoffs=E.CUT, ran_at=int(time.time()), run_ms=int((time.time() - t0) * 1000), offline=E.OFFLINE)
-    if not any("Still running" in (i.get("error") or "") for i in out): BATCH_MEMO.update(at=time.time(), r=r)  # never reuse a partial run
+    errs = [i["error"] for i in out if i.get("error")]
+    # never reuse a partial run; keep one with a failed wallet for a minute, so an outage is neither shown for long nor re-run on every visit
+    if not any("Still running" in e for e in errs): BATCH_MEMO.update(at=time.time() - (max(0, ttl - 60) if errs else 0), r=r)
     return dict(r, reused=False)
 
 # ---------------- watchlist ----------------
