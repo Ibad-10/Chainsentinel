@@ -119,7 +119,7 @@ def batch(request: Request, refresh: bool = False):
                for f, it in zip(futs, items)]
     else: out = [real(c) for c in S.REAL] + [syn(i) for i in SY.CASES.items()]
     r = dict(items=out, cutoffs=E.CUT, ran_at=int(time.time()), run_ms=int((time.time() - t0) * 1000), offline=E.OFFLINE)
-    if not any("Still running" in (i.get("error") or "") for i in out): BATCH_MEMO.update(at=time.time(), r=r)  # never reuse a partial run
+    if not any(i.get("error") for i in out): BATCH_MEMO.update(at=time.time(), r=r)  # never reuse a partial or failed run
     return dict(r, reused=False)
 
 # ---------------- watchlist ----------------

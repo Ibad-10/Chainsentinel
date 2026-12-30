@@ -122,7 +122,7 @@ Every REAL wallet below was fetched from the network, and all 30 Sapling calls w
 | Kind | Wallet | Rules | Verdict |
 |---|---|---|---|
 | REAL ETH | Ronin Bridge Exploiter | R1 R8 | FLAG |
-| REAL ETH | Harmony Bridge Exploiter | R3 R8 | FLAG |
+| REAL ETH | Harmony Bridge Exploiter | R8 | FLAG (measured while R3 still fired) |
 | REAL ETH | Bybit Exploiter | R3 R4 R8 | FLAG |
 | REAL ETH | Binance 14 hot wallet | none (exchange look-alike) | CLEAR |
 | REAL ETH | Coinbase 10 exchange wallet | none (exchange look-alike) | CLEAR |
@@ -136,7 +136,7 @@ Every REAL wallet below was fetched from the network, and all 30 Sapling calls w
 - Sapling's conformal set usually holds all four labels, so its `status` reads `unsure` (Mubit: ambiguous, route to a human). ChainSentinel shows that raw status, treats it as REVIEW by default, and applies the explicit FLAG/CLEAR cut-offs above on top; the cut-offs are shown in the UI.
 - The token count shown is an estimate (characters ÷ 2.2, measured against the live endpoint, which counted 33,394 tokens for 72,000 characters of hex-heavy text), not Sapling's tokenizer; the guard refuses at 95% of the limit to leave margin.
 - On bare facts, Sapling is cautious and mostly returns *insufficient information*. Our rule findings are what move it to a verdict, which the counterfactual panel shows. That means a buggy detector can mislead it, so findings are always shown with the edges behind them.
-- Data is bounded: the newest 1,000 native and internal txs (plus the earliest 500 when a wallet has more), 500 token transfers, and hop 2 for the top 4 outflow recipients only. That can miss later activity on very busy wallets.
+- Data is bounded: the newest 1,000 native and internal txs (plus the earliest 500 when a wallet has more), 500 token transfers, and hop 2 for the top 4 outflow recipients only. If those hops look like a peel chain, the remainder is followed for up to 4 more. That can miss later activity on very busy wallets.
 - Labels come from public tag sources and can be incomplete or wrong. There are no Bitcoin entity labels beyond OFAC.
 - The watchlist poller re-fetches watched wallets live, which updates their cached transactions. Run `warm_cache.py` right before switching to `CS_OFFLINE=1` so the cached Sapling answers match.
 - The scanner only sees the short window of blocks it has kept in memory, so its evidence is thin by design; that's why every card links to the full investigation. Most real blocks are clean, so the feed can be quiet for minutes. Token transfers (e.g. USDT to a sanctioned address) are not checked by the scanner yet.
