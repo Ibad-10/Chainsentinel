@@ -122,7 +122,7 @@ Every REAL wallet below was fetched from the network, and all 30 Sapling calls w
 | Kind | Wallet | Rules | Verdict |
 |---|---|---|---|
 | REAL ETH | Ronin Bridge Exploiter | R1 R8 | FLAG |
-| REAL ETH | Harmony Bridge Exploiter | R8 | FLAG (measured while R3 still fired) |
+| REAL ETH | Harmony Bridge Exploiter | R3 R8 | FLAG |
 | REAL ETH | Bybit Exploiter | R3 R4 R8 | FLAG |
 | REAL ETH | Binance 14 hot wallet | none (exchange look-alike) | CLEAR |
 | REAL ETH | Coinbase 10 exchange wallet | none (exchange look-alike) | CLEAR |
@@ -131,6 +131,8 @@ Every REAL wallet below was fetched from the network, and all 30 Sapling calls w
 | SYNTHETIC | peel, cycle, chain-hop, mixer layering | various | FLAG |
 | SYNTHETIC | scatter-gather, DEX swap layering | R3 R4 · R3 R6 | REVIEW |
 | SYNTHETIC | payroll look-alike | none | CLEAR |
+
+R3 was corrected after this run. It now counts only coins that left within 24 hours of arriving, each coin once. Harmony no longer meets R3 (its money sat for four days), and the amounts quoted for Bybit and DEX swap layering are lower. Their verdicts have not been measured again, and offline mode has no saved Sapling answer for them until `warm_cache.py` is run online.
 
 ## Honest limitations
 - Sapling's conformal set usually holds all four labels, so its `status` reads `unsure` (Mubit: ambiguous, route to a human). ChainSentinel shows that raw status, treats it as REVIEW by default, and applies the explicit FLAG/CLEAR cut-offs above on top; the cut-offs are shown in the UI.

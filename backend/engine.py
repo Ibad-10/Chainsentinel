@@ -154,7 +154,8 @@ def peel_step(outs, seen):
     return (o[0], o[1]) if len(o) == 2 and o[0]["value"] <= 0.25 * o[1]["value"] and o[1]["target"] not in seen else None
 def trace_peel(a, txs, refresh=False, hops=4):
     """fetch_eth stops one hop past the wallet, too short to show a peel chain. If the hops so far have that shape, follow
-    the remainder further (one call per hop, so capped). Kept under its own cache key; any failure just means a shorter trace."""
+    the remainder further (one call per hop, so capped). Only the two payments of each peel are returned, as hop 3: what else those
+    wallets did is not this wallet's doing. Own cache key; if a fetch fails the last good trace is used, or none."""
     outs = collections.defaultdict(dict); got = {}
     def add(t):
         if is_native(t) and t["to"]:
@@ -167,13 +168,14 @@ def trace_peel(a, txs, refresh=False, hops=4):
     def go():
         c, new = cur, []
         for h in range(hops):
-            try: rows = _bs("txlist", c, 150)
-            except Exception: break
-            for t in rows:
+            rows = []
+            for t in _bs("txlist", c, 150):
                 if t.get("isError") != "0" or t["from"] != c or int(t["timeStamp"]) < got[c]: continue
-                new.append(dict(hash=t["hash"], frm=c, to=t["to"], value=int(t["value"]) / 1e18, asset="ETH", ts=int(t["timeStamp"]), kind="native", hop=h + 3)); add(new[-1])
+                rows.append(dict(hash=t["hash"], frm=c, to=t["to"], value=int(t["value"]) / 1e18, asset="ETH", ts=int(t["timeStamp"]), kind="native", hop=3)); add(rows[-1])
             s = peel_step(outs[c].values(), seen)
-            if not s or local_label(s[1]["target"]): break
+            if not s: break
+            new += [t for t in rows if t["value"] > 0]
+            if local_label(s[1]["target"]): break
             c = s[1]["target"]; seen.add(c)
         return new
     try: return cached(("eth-peel", a, cur, hops), go, refresh)
@@ -208,7 +210,7 @@ def fetch_eth(addr, refresh=False, max_tx=1000, hop2=4):
         def h2(c):
             res = []
             for t in _bs("txlist", c, 150, "asc", via):
-                if t.get("isError") != "0" or t["from"] != c or int(t["timeStamp"]) < first[c]: continue
+                if t.get("isError") != "0" or t["from"] != c or t["to"] == a or int(t["timeStamp"]) < first[c]: continue  # payments back to the wallet are already in its own list
                 res.append(dict(hash=t["hash"], frm=c, to=t["to"], value=int(t["value"]) / 1e18, asset="ETH", ts=int(t["timeStamp"]), kind="native", hop=2))
             return res
         with ThreadPoolExecutor(4) as ex:
@@ -312,7 +314,7 @@ def run_rules(G, chain, extra=None):
     w = G["wallet"]; unit = G["unit"]; E = list(G["all_edges"].values())
     cat = lambda n: label(n, chain, extra)["cat"]
     self_cat = cat(w)
-    nat = [e for e in E if e["native"]]
+    nat = [e for e in E if e["native"] and e["hop"] <= 2]  # hop 3 is the peel trace, for R5 only
     ins = [e for e in nat if e["target"] == w]; outs = [e for e in nat if e["source"] == w]
     tin = sum(e["value"] for e in ins); tout = sum(e["value"] for e in outs)
     rules = []; lookalikes = []
@@ -396,11 +398,13 @@ def run_rules(G, chain, extra=None):
         add("R4", f"Outflow split into {len(fo)} transfers to unlabelled addresses over {spread:,.1f} h; most common amount {common[0]} {unit} ×{common[1]}." +
             (f" {len(gids)} of those wallets then forward to the same collector {gather[0][:10]}… (scatter-gather)." if gather else ""), [e["id"] for e in fo] + gids, gather)
     # R5 peel chain
-    out_by = collections.defaultdict(list)
+    out_by, peel_by = collections.defaultdict(list), collections.defaultdict(list)
     for e in nat: out_by[e["source"]].append(e)
+    for e in E:
+        if e["native"]: peel_by[e["source"]].append(e)
     path = []; cur = w; seen = {w}
     for _ in range(30):
-        s = peel_step(out_by.get(cur, []), seen)
+        s = peel_step(peel_by.get(cur, []), seen)
         if not s: break
         path += [s[0]["id"], s[1]["id"]]; cur = s[1]["target"]; seen.add(cur)
     if len(path) >= 6:

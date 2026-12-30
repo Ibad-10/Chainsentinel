@@ -577,8 +577,8 @@ function renderTimeline(r) {
   $('#tlcount').textContent = `${r.timeline.length} most recent value transfers · click a row to find it on the graph`;
   const nb = Object.fromEntries(r.graph.nodes.map(n => [n.id, n]));
   $('#timeline').innerHTML = tl.map((t, i) => {
-    const dir = t.hop === 2 ? 'h2' : (t.frm === w ? 'out' : 'in'); const cp = dir === 'in' ? t.frm : t.to; const n = nb[cp];
-    return `<div class="tr" data-i="${i}"><span class="muted num">${fmtT(t.ts)}</span><span class="d ${dir}">${dir === 'h2' ? 'HOP 2' : dir.toUpperCase()}</span><span class="amt">${fmtN(t.value, 4)} ${esc(t.asset)}</span><span class="cp">${esc(n && n.label ? n.label : short(cp))}</span><span class="mono muted">${esc(String(t.hash).slice(0, 10))}</span></div>`;
+    const dir = t.hop >= 2 ? 'h2' : (t.frm === w ? 'out' : 'in'); const cp = dir === 'in' ? t.frm : t.to; const n = nb[cp];
+    return `<div class="tr" data-i="${i}"><span class="muted num">${fmtT(t.ts)}</span><span class="d ${dir}">${dir === 'h2' ? (t.hop > 2 ? 'HOP 3+' : 'HOP 2') : dir.toUpperCase()}</span><span class="amt">${fmtN(t.value, 4)} ${esc(t.asset)}</span><span class="cp">${esc(n && n.label ? n.label : short(cp))}</span><span class="mono muted">${esc(String(t.hash).slice(0, 10))}</span></div>`;
   }).join('') || '<div class="empty">No value transfers.</div>';
   $$('#timeline .tr').forEach(el => el.onclick = () => { if (!G) return; const t = tl[+el.dataset.i]; const k = t.asset === 'ETH' || t.asset === 'BTC' ? 'native' : t.asset; G.highlight([`${t.frm}->${t.to}:${k}`], [t.frm, t.to]); });
 }
